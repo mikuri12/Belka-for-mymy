@@ -15,6 +15,8 @@
 # Comandos:
 #   belka add <nombre>   agregar un paquete
 #   belka rm <nombre>    quitar un paquete
+#   belka install <nombre>  declarar y aplicar (con este archivo)
+#   belka remove <nombre>   quitar y desinstalar (con este archivo)
 #   belka diff           ver qué cambiaría, sin tocar nada
 #   belka rebuild        descargar y preparar, sin activar
 #   belka switch         rebuild y activar
@@ -24,7 +26,7 @@
 #
 # Formato (TOML simplificado):
 #   # comentario     "texto"     [ "lista", "de", "textos" ]     [sección]
-#   repos y packages van antes de la primera sección.
+#   repos, packages, nix y la lista local van antes de la primera sección.
 #   En las listas, escribí un elemento por línea.
 #   No se admiten tablas en una línea { a = 1 } ni textos de varias líneas.
 
@@ -33,7 +35,7 @@
 #   Qué es:   de dónde salen los paquetes de "packages"
 #   Formato:  lista de URLs; si dos repos tienen el mismo paquete, gana el primero
 repos = [
-  "https://github.com/ezequielgk/belka-recipes",
+  "https://github.com/ezequielgk/Belka",
   # "https://ejemplo.com/otro-repo.git",
 ]
 
@@ -45,6 +47,14 @@ packages = [
   # "jdownloader",
   # "neovim",
   # "obsidian@1.5",
+]
+
+
+# Nix
+#   Usá el atributo de Nixpkgs o la referencia completa del flake.
+nix = [
+  # "cargo",
+  # "flake:github:owner/repo#tool",
 ]
 
 

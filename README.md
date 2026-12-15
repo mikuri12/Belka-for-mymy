@@ -1,6 +1,6 @@
 # belka
 
-Gestor de paquetes y tarballs (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) estrictamente **Headless y CLI** escrito en **shell script puro**.
+Gestor de paquetes y tarballs (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) estrictamente **Headless y CLI** con CLI en **shell POSIX** y proveedor Nix en **Rust**.
 Diseñado con una filosofía similar a `brew` o `nix`, aislando las instalaciones y generando symlinks inteligentes. Sin bashismos: corre nativamente bajo `dash` y `busybox ash`, lo que lo hace perfecto para entornos minimalistas, servidores y escritorios sin depender de un shell específico.
 
 Actualmente el proyecto se encuentra en un estado muy joven, es estable para ciertas cosas pero todavía necesita tiempo para ser estable al completo.
@@ -11,6 +11,12 @@ Obligatorias: `tar`, `find`, `sort`, `awk`, `sed`, `grep`, `date`, `cp`, `sha256
 Opcionales: `gpg` (verificación de firmas), `mktemp` (incluye un fallback nativo).
 
 ## Instalación
+
+Para instalar esta versión con Nix en Linux x86_64, ejecutá `sh install-local.sh` desde el repositorio. El instalador compila `belka-nix` con Cargo y Rust 1.89 o posterior. Usa `curl`, `tar` con xz, `timeout` y Bubblewrap. Para compilar Bubblewrap necesita Meson, Ninja y pkg-config.
+
+Los lanzadores nuevos llaman directamente al binario Rust. Los anteriores siguen usando Python 3 para delegar en ese binario. Esto conserva los archivos de las generaciones existentes y sus sumas SHA256.
+
+### Instalación básica
 
 Belka cuenta con un script de instalación rápida (bootstrap) que descarga la última versión, deja el binario disponible y configura automáticamente tu `PATH` para bash, zsh o fish. No instala paquetes ni activa generaciones: al terminar te indica revisar `belka diff` y aplicar con `belka switch`.
 
@@ -56,6 +62,8 @@ belka update foo foo-1.2.tar.gz              # Actualizar un paquete específico
 belka upgrade                                # Instalar iterativamente actualizaciones de paquetes instalados
 belka upgrade -y                             # Actualizar todos los paquetes sin pedir confirmación
 belka install foo                            # Instalar paquete por nombre desde el índice
+belka install nix:hello                      # Instalar desde Nixpkgs, fuente explícita
+belka install flake:URL#paquete              # Instalar desde un flake
 belka install -t kotofetch                   # Instalar app de consola generando .desktop con Terminal=true
 belka install -e my-bin foo.tar.gz           # Instalar archivo local forzando qué binario enlazar
 belka install ./foo-1.0.0.tar.gz             # Instalar archivo local directamente (sin índice)
@@ -92,6 +100,18 @@ belka update             # Actualiza lo no fijado, sin activar
 - **`local`**: paquetes locales por nombre (`local = ["miapp"]`). `belka import` copia el archivo a `~/.local/belka/pkg/local/` para que no dependas de la ruta original.
 - **`[local]`**: tarballs/AppImages que ya tenés, por ruta explícita (se admite `~`).
 - **`[rebuild]`** / **`[switch]`**: `update`, `jobs`, `verify`, `offline`, `prune`, `keep_generations`, `on_conflict`, `dry_run`.
+
+Declará Nixpkgs y flakes en la lista `nix` antes de la primera sección. Escribí una entrada por línea.
+
+```toml
+nix = [
+  "cargo",
+  "flake:github:helix-editor/helix",
+  "flake:github:NixOS/nixpkgs/nixos-25.11#rust-bindgen",
+]
+```
+
+Sin `#paquete`, Belka selecciona `default` del flake. Usá `belka add nix:cargo` o `belka add 'flake:github:owner/repo#tool'` para agregar entradas y `belka rm tool` para quitar `tool`. Si necesitás un alias, usá `[external.mi-alias]` con `source = "nix:cargo"`.
 
 El archivo `belka.lock` (junto al `.toml`) guarda versión, URL y sha256. `diff` nunca lo toca; solo `rebuild`, `switch` y `update` lo reescriben. Si el servidor cambia el contenido de una misma versión, Belka se detiene y sugiere `belka update <nombre>`.
 
@@ -139,4 +159,3 @@ README.md                    # Este archivo
 
 - **BusyBox (sh/awk/tar)**: Probado localmente contra los applets genéricos de BusyBox (`busybox sh -n`, `busybox awk`, `busybox tar`) corriendo sobre la libc del sistema de desarrollo (glibc). Se confirma compatibilidad con configuraciones mínimas, pero no se garantiza a nivel absoluto sobre todas las variantes de libc.
 - **musl libc (Alpine u otra distro musl pura)**: **Todavía no validado** en un entorno aislado. Las pruebas exitosas de BusyBox no confirman compatibilidad total con `musl` de forma absoluta, ya que cada envoltorio de libc puede cambiar el comportamiento de `tar`, `awk` y `sh`.
-

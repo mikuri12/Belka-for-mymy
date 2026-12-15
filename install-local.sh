@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export LC_ALL=C
 
 ROOT=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 PREFIX=${BELKA_INSTALL_PREFIX:-$HOME/.local/belka}
@@ -16,7 +17,7 @@ case ${1:-} in
     *) printf 'Uso: sh install-local.sh [--user|--system]\n' >&2; exit 1 ;;
 esac
 
-for tool in python3 curl sha256sum tar meson ninja pkg-config; do
+for tool in cargo rustc timeout curl sha256sum tar; do
     command -v "$tool" >/dev/null 2>&1 || { printf 'Falta %s\n' "$tool" >&2; exit 1; }
 done
 
@@ -24,9 +25,17 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/belka-install.XXXXXX")
 trap 'rm -rf "$WORK"' 0
 trap 'exit 1' HUP INT TERM
 
-BWRAP=${BELKA_NIX_BWRAP:-$(command -v bwrap || true)}
-if [ -z "$BWRAP" ] && [ -x "$PREFIX/libexec/bwrap" ]; then
-    BWRAP=$PREFIX/libexec/bwrap
+cargo build --release --locked --manifest-path "$ROOT/nix/Cargo.toml" --target-dir "$ROOT/nix/target"
+
+BWRAP=${BELKA_NIX_BWRAP:-}
+if [ -z "$BWRAP" ]; then
+    for candidate in "$PREFIX/libexec/bwrap" "$(command -v bwrap || true)" /usr/local/belka/libexec/bwrap; do
+        [ -x "$candidate" ] || continue
+        # Un lanzador de Belka volvería a invocar este mismo bwrap.
+        [ "$(head -c 4 "$candidate")" = "$(printf '\177ELF')" ] || continue
+        BWRAP=$candidate
+        break
+    done
 fi
 if [ -z "$BWRAP" ]; then
     printf 'Compilando bubblewrap 0.13.1 para ejecutar paquetes sin /nix en el anfitrión...\n'
@@ -55,36 +64,46 @@ mkdir -p "$PREFIX/libexec" "$BIN"
 if [ "$BWRAP" != "$PREFIX/libexec/bwrap" ]; then
     install -m 755 "$BWRAP" "$PREFIX/libexec/bwrap"
 fi
-install -m 644 "$ROOT/libexec/belka-nix.sh" "$ROOT/libexec/belka_nix.py" \
-    "$ROOT/libexec/belka_nix_engine.py" "$PREFIX/libexec/"
+install -m 755 "$ROOT/nix/target/release/belka-nix" "$PREFIX/libexec/belka-nix"
+install -m 644 "$ROOT/libexec/belka-nix.sh" "$ROOT/libexec/belka_nix.py" "$PREFIX/libexec/"
 install -m 755 "$ROOT/bin/belka" "$PREFIX/libexec/belka-cli"
-python3 - "$BIN/belka" "$PREFIX" "$SYSTEM" <<'PY'
-import os
-from pathlib import Path
-import shlex
-import sys
-
-destination, prefix, system = sys.argv[1:]
-content = '#!/bin/sh\nexport BELKA_DEFAULT_PROVIDER=nix\n'
-content += 'export BELKA_MODULE_DIR=' + shlex.quote(prefix + '/libexec') + '\n'
-if system == '1':
-    content += 'export BELKA_SYSTEM=1\n'
-    content += 'export BELKA_PREFIX=/usr/local/belka\n'
-    content += 'export BELKA_STATE_DIR=/var/lib/belka\n'
-    content += 'export BELKA_CACHE_DIR=/var/cache/belka\n'
-    content += 'export BELKA_TOML=/etc/belka/belka.toml\n'
-    content += 'export BELKA_LOCK=/etc/belka/belka.lock\n'
-content += 'exec ' + shlex.quote(prefix + '/libexec/belka-cli') + ' "$@"\n'
-incoming = Path(destination + '.new')
-incoming.write_text(content)
-incoming.chmod(0o755)
-os.replace(incoming, destination)
-PY
+if [ -f "$ROOT/bin/belka-ui.sh" ]; then
+    install -m 755 "$ROOT/bin/belka-ui.sh" "$PREFIX/libexec/belka-ui.sh"
+fi
+{
+    printf '%s\n' '#!/bin/sh'
+    printf "export BELKA_MODULE_DIR='%s/libexec'\n" "$(printf '%s' "$PREFIX" | sed "s/'/'\\\\''/g")"
+    if [ "$SYSTEM" -eq 1 ]; then
+        cat <<'ENV'
+export BELKA_SYSTEM=1
+export BELKA_SYSTEM_BIN=/usr/local/bin
+export BELKA_PREFIX=/usr/local/belka
+export BELKA_STATE_DIR=/var/lib/belka
+export BELKA_CACHE_DIR=/var/cache/belka
+export BELKA_TOML=/etc/belka/belka.toml
+export BELKA_LOCK=/etc/belka/belka.lock
+ENV
+    else
+        printf '%s\n' 'export BELKA_PREFIX=${BELKA_PREFIX:-${BELKA_MODULE_DIR%/libexec}}'
+    fi
+    printf '%s\n' 'exec "$BELKA_MODULE_DIR/belka-cli" "$@"'
+} > "$WORK/belka"
+install -m 755 "$WORK/belka" "$BIN/belka.new"
+mv -f "$BIN/belka.new" "$BIN/belka"
 if [ "$SYSTEM" -eq 1 ]; then
     CONFIG=/etc/belka
     PROFILE=/etc/profile.d/belka.sh
     printf 'export PATH="/usr/local/bin:/usr/local/belka/bin:$PATH"\n' > "$PROFILE"
     chmod 644 "$PROFILE"
+    if [ -d /usr/share/zoneinfo ]; then
+        if [ -L /etc/zoneinfo ] && [ ! -e /etc/zoneinfo ]; then
+            rm -f /etc/zoneinfo
+        fi
+        if [ ! -e /etc/zoneinfo ] && [ ! -L /etc/zoneinfo ]; then
+            # Nixpkgs Steam's FHS wrapper binds /etc/zoneinfo from the host.
+            ln -s /usr/share/zoneinfo /etc/zoneinfo
+        fi
+    fi
     if command -v fish >/dev/null 2>&1; then
         mkdir -p /etc/fish/conf.d
         printf 'fish_add_path -gpm /usr/local/bin /usr/local/belka/bin\n' > /etc/fish/conf.d/belka.fish
@@ -95,7 +114,7 @@ else
 fi
 mkdir -p "$CONFIG"
 if [ ! -e "$CONFIG/belka.toml" ]; then
-    printf 'repos = []\npackages = []\n\n[external]\n\n[switch]\nkeep_generations = 2\n' > "$CONFIG/belka.toml"
+    printf 'repos = []\npackages = []\nnix = []\n\n[external]\n\n[switch]\nkeep_generations = 2\n' > "$CONFIG/belka.toml"
 fi
-printf '\nInstalado: %s/belka\nFuente por defecto: nixos-unstable. Historial declarativo: 2 generaciones.\n' "$BIN"
-printf 'Prueba: %s/belka install nix:hello\n' "$BIN"
+printf '\nInstalado: %s/belka\nLos nombres normales usan el índice de Belka.\n' "$BIN"
+printf 'Para Nix, indicá la fuente: %s/belka install nix:hello\n' "$BIN"

@@ -1,13 +1,12 @@
 # Nixpkgs como fuente de Belka
 
-Estado: implementación funcional en el fork, con validación pendiente para
-algunos caminos avanzados. Revisión del 9 de diciembre de 2026 sobre Belka
-2.1.4 (`4436b0d`).
+Estado: integración Nix sobre Belka 2.2.4, con validación pendiente para
+instalaciones reales en Noctalia y Steam. Los nombres normales usan el índice
+de Belka; Nix requiere una fuente explícita como `nix:hello` o `flake:URL#pkg`.
 
-Objetivo: instalar aplicaciones desde un catálogo mantenido con sus
-dependencias, usar binarios por defecto y permitir compilaciones optimizadas
-para la CPU con `--native`. Belka conservaría la configuración y activación
-que ve el usuario.
+Objetivo: mantener separados los flujos normales de Belka y ofrecer Nix como
+proveedor optativo. Belka conserva la configuración y activación que ve el
+usuario.
 
 ## Qué se reutiliza
 
@@ -26,6 +25,14 @@ El cierre de ejecución, o runtime closure, contiene la aplicación y todas las
 rutas de las que depende directa o indirectamente. El cierre de construcción
 incluye otras herramientas, como compiladores, que no es necesario conservar
 para ejecutar una aplicación descargada.
+
+## Selección del proveedor
+
+`belka install paquete` resuelve el paquete en el índice normal. Un nombre que
+no aparezca allí falla como paquete no encontrado; no activa Nix como fallback.
+Para Nix se usa una fuente explícita, por ejemplo `belka install nix:hello` o
+`belka install flake:URL#paquete`. Esta separación también se aplica si el
+entorno todavía contiene `BELKA_DEFAULT_PROVIDER=nix`.
 
 ## Dependencias compartidas y rutas
 
@@ -47,9 +54,8 @@ LFS o cambiar esas rutas no es una conversión general fiable.
 | Belka consume un índice de cierres generado en un servidor | Puede evitar evaluar Nixpkgs en el cliente; necesita implementar o reutilizar importación NAR, verificación, registro, bloqueos, referencias y recolección. Mantiene las rutas de `/nix/store`. |
 | Adaptar recetas para usar las librerías de `/usr` del LFS | Requiere reconstruir y validar los paquetes para ese entorno. Los resultados habituales de la caché Nix dejan de ser directamente aprovechables. |
 
-Queda por aclarar si se quiere evitar solamente la duplicación por aplicación
-o también tener Nix instalado. La primera condición es compatible con la
-alternativa recomendada. La segunda cambia el alcance del desarrollo.
+El evaluador temporal se descarga y ejecuta dentro del namespace de Belka. No
+instala Nix en el anfitrión ni crea `/nix` en el sistema raíz.
 
 ## Comparación con Gentoo
 
@@ -78,10 +84,8 @@ artefactos portables; no es una integración existente de Nixpkgs o Portage.
     awk. La configuración declarativa de Belka conserva el proveedor y las
     generaciones sin convertir Nixpkgs en un índice local.
 2. **Materialización delegada.** Nix descarga el cierre y verifica las firmas
-   con las claves de confianza configuradas. El modo binario debe fallar con
-   una explicación si falta el resultado en caché, sin iniciar una compilación
-   inesperada. `nix build` por sí solo permite construir lo que no encuentra;
-   no implementa esa política de solo binarios.
+   con las claves de confianza configuradas. Si la caché binaria no tiene el
+   cierre, el proveedor intenta compilarlo en el store de ejecución de Belka.
 3. **Activación de Belka.** Mantener los outputs en `/nix/store` y enlazar sus
    comandos desde la generación. El proveedor debe entregar rutas reales a
    la capa de activación, sin copiar los outputs al store tar de Belka ni
@@ -144,9 +148,25 @@ rendimiento.
 ## Aplicaciones para todo el sistema y runit
 
 El `--system` actual de Belka cambia el prefijo a `/usr/local/belka` y el
-estado a `/var/lib/belka`. La integración propuesta puede publicar los comandos
-de Nix para todos los usuarios desde ese prefijo, con PATH y permisos
-adecuados. El store compartido sigue siendo `/nix/store`.
+estado a `/var/lib/belka`. Belka publica el lanzador de cada paquete Nix en
+`/usr/local/bin`, conserva su enlace de gestión en `/usr/local/belka/bin` y
+retira ambos al desinstalar. Un conflicto con un comando existente detiene la
+instalación sin reemplazarlo. Fish recibe `/usr/local/bin` y
+`/usr/local/belka/bin` desde una configuración global creada una vez por el
+instalador, no una modificación por paquete.
+
+Los outputs y sus dependencias permanecen en el store Nix privado: los binarios
+usan rutas absolutas y no son relocatables en general. Para el FHS wrapper de
+Steam, el instalador de sistema crea `/etc/zoneinfo` como enlace a
+`/usr/share/zoneinfo` cuando falta, que es la ruta del anfitrión que ese wrapper
+espera montar.
+
+Si un output Nix incluye un `.desktop` cuyo `Exec` coincide con el ejecutable
+principal, el adaptador conserva ese archivo y su icono. Si el paquete incluye
+un solo `.desktop` con otro nombre de ejecutable, Belka usa ese único archivo.
+Belka reescribe `Exec` y `TryExec` para apuntar al wrapper gestionado y registra
+el acceso en la carpeta XDG de aplicaciones. Los paquetes sin `.desktop` no
+reciben un acceso gráfico inventado.
 
 Publicar un ejecutable para todos no configura sus servicios, PAM, reglas de
 udev/polkit, GPU ni el arranque. Los módulos de NixOS tampoco se aplican por

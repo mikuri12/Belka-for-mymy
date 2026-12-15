@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.2.4
+
+### Integración del fork
+
+- Se incorpora la interfaz CLI de Belka 2.2.4: color configurable y filas
+  alineadas para consultas e instalaciones.
+- `belka install` y `belka remove` trabajan con `belka.toml` cuando se usa el
+  flujo declarativo.
+- `belka upgrade` refresca el índice remoto antes de comparar versiones, salvo
+  en modo offline; `belka list` también muestra paquetes con origen declarativo.
+- El parser de `belka.toml` acepta claves con punto y signo más, y el instalador
+  conserva el soporte de Nix del fork.
+- Las fuentes Nix solo se resuelven si se indican explícitamente (`nix:`,
+  `flake:` u otra fuente compatible); los
+  nombres normales siguen usando el índice de Belka.
+- Los adaptadores Nix conservan el checksum del archivo; `.desktop` e iconos
+  se exportan por separado y se recuperan también para árboles declarativos
+  ya cacheados.
+- Un rebuild fallido no confirma una generación incompleta ni actualiza el
+  lock; la ayuda funciona también antes de cargar el módulo de interfaz.
+- La poda declarativa elimina aplicaciones y generaciones fuera de uso, y
+  reconstruye los metadatos AppImage antes de consultarlos.
+
 ## 2.1.4
 
 ### Correcciones

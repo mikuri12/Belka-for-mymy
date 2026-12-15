@@ -87,7 +87,7 @@ EOF
 }
 
 t_belka() {
-    env -i PATH="$T/fakebin:$PATH" HOME="$T/home" \
+    env -i BELKA_NIX_BIN="$T/fakebin/belka-nix" PATH="$T/fakebin:$PATH" HOME="$T/home" \
         XDG_CONFIG_HOME="$T/xdg" XDG_DATA_HOME="$T/xdgdata" \
         XDG_CACHE_HOME="$T/cache" TMPDIR="$T/tmp" \
         BELKA_PREFIX="$T/prefix" BELKA_STATE_DIR="$T/state" \
@@ -177,7 +177,7 @@ test_parser_template() {
     cp "$TOML_SRC" "$T/orig.toml"
     awk -f "$AWK_SRC" "$TOML_SRC" > "$T/parsed" || return 1
     cmp "$TOML_SRC" "$T/orig.toml" >/dev/null 2>&1 || return 1
-    t_line "$T/parsed" "$(printf 'repos[]\thttps://github.com/ezequielgk/belka-recipes')" || return 1
+    t_line "$T/parsed" "$(printf 'repos[]\thttps://github.com/ezequielgk/Belka')" || return 1
     if grep -q '^packages\[\]' "$T/parsed"; then
         printf 'la plantilla no deberia emitir packages activos\n' >&2
         return 1
@@ -210,7 +210,7 @@ test_defaults() {
     t_belka __dc-dump > "$T/out" || return 1
     t_line "$T/out" "$(printf 'toml\t%s' "$T/xdg/belka/belka.toml")" || return 1
     t_line "$T/out" "$(printf 'lock\t%s' "$T/xdg/belka/belka.lock")" || return 1
-    t_line "$T/out" "$(printf 'repos[]\thttps://github.com/ezequielgk/belka-recipes')" || return 1
+    t_line "$T/out" "$(printf 'repos[]\thttps://github.com/ezequielgk/Belka')" || return 1
     t_line "$T/out" "$(printf 'rebuild.update\t0')" || return 1
     t_line "$T/out" "$(printf 'rebuild.jobs\t4')" || return 1
     t_line "$T/out" "$(printf 'rebuild.verify\t1')" || return 1
@@ -1042,7 +1042,47 @@ test_rebuild_dry_run() {
         printf 'dry-run no deberia crear store ni generaciones\n' >&2
         return 1
     fi
-    grep -q 'dry-run' "$T/err"
+    grep -q 'dry-run' "$T/out"
+}
+
+test_rebuild_public_cli() {
+    T=$(t_sandbox)
+    mkdir -p "$T/repo" "$T/dist" "$T/build"
+    t_tar_pkg "$T/build" foo-1.0 foo "$T/dist/foo.tar.gz" || return 1
+    _sha=$(t_sha "$T/dist/foo.tar.gz")
+    t_index "$T/repo/packages.tsv" \
+        "$(printf 'foo\t1.0\thttps://dl.test/foo.tar.gz\t%s\tFoo\tfoo\tUtility\tN\ttar' "$_sha")"
+    t_url 'https://dl.test/foo.tar.gz' "$T/dist/foo.tar.gz"
+    {
+        printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\n' "$T"
+        printf 'packages = [\n  "foo",\n]\n'
+    } | t_toml || return 1
+
+    t_belka rebuild --dry-run > "$T/out" 2> "$T/err" || {
+        cat "$T/err" >&2
+        return 1
+    }
+    grep -q '\[N\].*foo.*1.0' "$T/out" || {
+        cat "$T/out" "$T/err" >&2
+        return 1
+    }
+    [ ! -e "$T/xdg/belka/belka.lock" ] || return 1
+    [ ! -e "$T/prefix/store" ] || return 1
+
+    t_belka rebuild > "$T/out" 2> "$T/err" || {
+        cat "$T/err" >&2
+        return 1
+    }
+    grep -q '\[N\].*foo.*1.0' "$T/out" || {
+        cat "$T/out" "$T/err" >&2
+        return 1
+    }
+    grep -q 'generación 1 preparada' "$T/out" || {
+        cat "$T/out" "$T/err" >&2
+        return 1
+    }
+    [ -x "$T/prefix/generations/1/bin/foo" ] || return 1
+    [ ! -e "$T/prefix/current" ] && [ ! -L "$T/prefix/current" ]
 }
 
 test_rebuild_update() {
@@ -1132,6 +1172,162 @@ test_rebuild_hash_mismatch() {
         printf 'no se deberia fijar el lock si falla la descarga\n' >&2
         return 1
     fi
+}
+
+# Rebuild: falla si la preparacion de un paquete falla y no publica una
+# generacion parcial.
+test_rebuild_prepare_failure_no_partial_gen() {
+    T=$(t_sandbox)
+    mkdir -p "$T/repo" "$T/dist" "$T/build"
+    mkdir -p "$T/build/foo-1.0" || return 1
+    printf 'no executable in this archive\n' > "$T/build/foo-1.0/README" || return 1
+    tar -czf "$T/dist/foo.tar.gz" -C "$T/build" foo-1.0 || return 1
+    t_tar_pkg "$T/build" bar-1.0 bar "$T/dist/bar.tar.gz" || return 1
+    _foo_sha=$(t_sha "$T/dist/foo.tar.gz")
+    _bar_sha=$(t_sha "$T/dist/bar.tar.gz")
+    t_index "$T/repo/packages.tsv" \
+        "$(printf 'foo\t1.0\thttps://dl.test/foo.tar.gz\t%s\tFoo\tfoo\tUtility\tN\ttar' "$_foo_sha")" \
+        "$(printf 'bar\t1.0\thttps://dl.test/bar.tar.gz\t%s\tBar\tbar\tUtility\tN\ttar' "$_bar_sha")"
+    t_url 'https://dl.test/foo.tar.gz' "$T/dist/foo.tar.gz"
+    t_url 'https://dl.test/bar.tar.gz' "$T/dist/bar.tar.gz"
+    {
+        printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\n' "$T"
+        printf 'packages = [\n  "foo",\n  "bar",\n]\n'
+    } | t_toml || return 1
+
+    if t_belka __dc-rebuild > "$T/out" 2> "$T/err"; then
+        printf 'rebuild deberia fallar si falla la preparacion de un paquete\n' >&2
+        cat "$T/err" >&2
+        return 1
+    fi
+    [ -d "$T/prefix/store/bar/1.0/tree" ] || return 1
+    if [ -e "$T/xdg/belka/belka.lock" ]; then
+        printf 'un rebuild fallido no deberia fijar el lock\n' >&2
+        return 1
+    fi
+    if [ -n "$(t_gen list)" ]; then
+        printf 'no se deberia confirmar una generacion parcial\n' >&2
+        return 1
+    fi
+    for _stage in "$T/prefix/generations"/.stage.*; do
+        [ ! -e "$_stage" ] || {
+            printf 'se dejo un staging de generacion tras el fallo\n' >&2
+            return 1
+        }
+    done
+    grep -q 'generacion incompleta' "$T/err"
+}
+
+# store_gc preserva los stores referenciados por meta/packages.tsv, incluso
+# sin enlaces bin/icon, y elimina los no referenciados.
+test_store_gc_preserves_referenced_stores() {
+    T=$(t_sandbox)
+    mkdir -p "$T/repo" "$T/dist" "$T/build"
+    t_tar_pkg "$T/build" foo-1.0 foo "$T/dist/foo.tar.gz" || return 1
+    _sha=$(t_sha "$T/dist/foo.tar.gz")
+    t_index "$T/repo/packages.tsv" \
+        "$(printf 'foo\t1.0\thttps://dl.test/foo.tar.gz\t%s\tFoo\tfoo\tUtility\tN\ttar' "$_sha")"
+    t_url 'https://dl.test/foo.tar.gz' "$T/dist/foo.tar.gz"
+    {
+        printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\n' "$T"
+        printf 'packages = [\n  "foo",\n]\n'
+        printf '[switch]\nprune = true\n'
+    } | t_toml || return 1
+
+    t_belka switch > "$T/sw1.out" 2> "$T/sw1.err" || return 1
+    t_gen meta 1 > "$T/meta" || {
+        printf 'no se pudo leer el metadata de la generación 1\n' >&2
+        return 1
+    }
+    t_line "$T/meta" "$(printf 'foo\t1.0\t%s\thttps://dl.test/foo.tar.gz' "$_sha")" || {
+        printf 'metadata de generación inesperado: %s\n' "$(cat "$T/meta")" >&2
+        return 1
+    }
+    [ -d "$T/prefix/store/foo/1.0/tree" ] || {
+        printf 'store referenciado se borró en el primer switch\n' >&2
+        cat "$T/sw1.err" "$T/meta" >&2
+        return 1
+    }
+
+    # Entrada de store no referenciada.
+    mkdir -p "$T/prefix/store/unused/1.0/tree/bin" || return 1
+    printf '#!/bin/sh\nexit 0\n' > "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+    chmod +x "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+
+    t_belka switch --prune > /dev/null 2>&1 || return 1
+    [ -d "$T/prefix/store/foo/1.0/tree" ] || return 1
+    [ ! -e "$T/prefix/store/unused" ] || return 1
+}
+
+# store_gc omite la coleccion si una generacion conservada carece de
+# meta/packages.tsv.
+test_store_gc_skips_missing_metadata() {
+    T=$(t_sandbox)
+    mkdir -p "$T/repo" "$T/dist" "$T/build"
+    t_tar_pkg "$T/build" foo-1.0 foo "$T/dist/foo.tar.gz" || return 1
+    _sha=$(t_sha "$T/dist/foo.tar.gz")
+    t_index "$T/repo/packages.tsv" \
+        "$(printf 'foo\t1.0\thttps://dl.test/foo.tar.gz\t%s\tFoo\tfoo\tUtility\tN\ttar' "$_sha")"
+    t_url 'https://dl.test/foo.tar.gz' "$T/dist/foo.tar.gz"
+    {
+        printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\n' "$T"
+        printf 'packages = [\n  "foo",\n]\n'
+        printf '[switch]\nprune = true\n'
+    } | t_toml || return 1
+
+    t_belka switch > /dev/null 2>&1 || return 1
+    [ -d "$T/prefix/generations/1" ] || return 1
+
+    # Elimina el metadata de la generacion 1.
+    rm -f "$T/prefix/generations/1/meta/packages.tsv"
+
+    # Entrada de store no referenciada.
+    mkdir -p "$T/prefix/store/unused/1.0/tree/bin" || return 1
+    printf '#!/bin/sh\nexit 0\n' > "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+    chmod +x "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+
+    t_belka switch --prune > /dev/null 2>&1 || return 1
+    # El store no referenciado debe preservarse (coleccion omitida).
+    [ -d "$T/prefix/store/unused/1.0/tree" ] || return 1
+}
+
+# store_gc omite la coleccion si una generacion conservada tiene metadata
+# invalida (nombre o version no validos).
+test_store_gc_skips_invalid_metadata() {
+    T=$(t_sandbox)
+    mkdir -p "$T/repo" "$T/dist" "$T/build"
+    t_tar_pkg "$T/build" foo-1.0 foo "$T/dist/foo.tar.gz" || return 1
+    _sha=$(t_sha "$T/dist/foo.tar.gz")
+    t_index "$T/repo/packages.tsv" \
+        "$(printf 'foo\t1.0\thttps://dl.test/foo.tar.gz\t%s\tFoo\tfoo\tUtility\tN\ttar' "$_sha")"
+    t_url 'https://dl.test/foo.tar.gz' "$T/dist/foo.tar.gz"
+    {
+        printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\n' "$T"
+        printf 'packages = [\n  "foo",\n]\n'
+        printf '[switch]\nprune = true\n'
+    } | t_toml || return 1
+
+    t_belka switch > /dev/null 2>&1 || return 1
+    [ -d "$T/prefix/generations/1" ] || return 1
+
+    # Corrompe el metadata de la generacion 1 (nombre invalido).
+    printf '!!invalid\t1.0\n' > "$T/prefix/generations/1/meta/packages.tsv"
+
+    # Entrada de store no referenciada.
+    mkdir -p "$T/prefix/store/unused/1.0/tree/bin" || return 1
+    printf '#!/bin/sh\nexit 0\n' > "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+    chmod +x "$T/prefix/store/unused/1.0/tree/bin/unused" || return 1
+
+    t_belka switch --prune > /dev/null 2> "$T/sw2.err" || {
+        cat "$T/sw2.err" >&2
+        return 1
+    }
+    [ -d "$T/prefix/generations/1" ] || return 1
+    # El store no referenciado debe preservarse (coleccion omitida).
+    [ -d "$T/prefix/store/unused/1.0/tree" ] || {
+        cat "$T/sw2.err" >&2
+        return 1
+    }
 }
 
 test_rebuild_external() {
@@ -1512,7 +1708,11 @@ test_diff_no_changes() {
     _lock=$(t_sha "$T/xdg/belka/belka.lock")
     _gens=$(t_belka __dc-gen list) || return 1
     t_belka diff > "$T/out" || return 1
-    t_line "$T/out" 'sin cambios' || return 1
+    grep -q 'Total: \[K\] 1' "$T/out" || {
+        printf 'diff sin cambios no mostró el resumen de paquetes conservados:\n' >&2
+        cat "$T/out" >&2
+        return 1
+    }
     [ "$(t_sha "$T/xdg/belka/belka.lock")" = "$_lock" ] || return 1
     [ "$(t_belka __dc-gen list)" = "$_gens" ] || return 1
     [ "$(readlink "$T/prefix/current")" = generations/1 ]
@@ -1545,8 +1745,8 @@ test_diff_changes() {
         printf 'packages = [\n  "foo@2.0",\n  "bar",\n]\n'
     } | t_toml || return 1
     t_belka diff > "$T/out" || return 1
-    grep -qx 'actualiza foo 1.0 -> 2.0' "$T/out" || return 1
-    grep -qx 'nuevo bar 1.0' "$T/out" || return 1
+    grep -q '\[U\].*foo.*2.0.*1.0 -> 2.0' "$T/out" || return 1
+    grep -q '\[N\].*bar.*1.0' "$T/out" || return 1
     [ "$(t_sha "$T/xdg/belka/belka.lock")" = "$_lock" ] || return 1
     [ "$(t_belka __dc-gen list)" = "$_gens" ] || return 1
     if [ -e "$T/prefix/store/bar" ]; then
@@ -1578,13 +1778,13 @@ test_diff_prune() {
         printf 'packages = [\n  "foo",\n]\n'
     } | t_toml || return 1
     t_belka diff > "$T/out" || return 1
-    grep -qx 'no declarado, se conserva: bar 1.0' "$T/out" || return 1
-    grep -qx 'lock: quita bar' "$T/out" || return 1
+    grep -q '\[K\].*bar.*1.0.*no declarado, se conserva' "$T/out" || return 1
+    grep -q '\[R\].*bar.*lock' "$T/out" || return 1
     grep -q "^bar$(printf '\t')" "$T/xdg/belka/belka.lock" || return 1
 
     t_belka diff --prune > "$T/out" || return 1
-    grep -qx 'elimina bar 1.0' "$T/out" || return 1
-    if grep -qx 'no declarado, se conserva: bar 1.0' "$T/out"; then
+    grep -q '\[R\].*bar.*1.0' "$T/out" || return 1
+    if grep -q '\[K\].*bar.*1.0.*no declarado, se conserva' "$T/out"; then
         printf 'con --prune no deberia conservarse bar\n' >&2
         return 1
     fi
@@ -1621,6 +1821,57 @@ test_switch_desktop() {
     [ -L "$T/xdgdata/applications/belka-foo.desktop" ] || return 1
     [ "$(readlink "$T/xdgdata/applications/belka-foo.desktop")" = "$_desk" ] || return 1
     [ "$(readlink "$T/prefix/bin/foo")" = ../current/bin/foo ]
+}
+
+test_switch_nix_desktop() {
+    T=$(t_sandbox)
+    mkdir -p "$T/build/nix-app/bin" \
+        "$T/build/nix-app/share/applications" \
+        "$T/build/nix-app/share/icons/hicolor/scalable/apps"
+    printf '#!/bin/sh\nprintf "launched\\n"\n' > "$T/build/nix-app/bin/demo" || return 1
+    chmod +x "$T/build/nix-app/bin/demo" || return 1
+    printf '[Desktop Entry]\nType=Application\nName=Demo Window\nExec=demo %%U\nTryExec=demo\nTerminal=true\nIcon=demo\n' \
+        > "$T/build/nix-app/share/applications/demo.desktop" || return 1
+    printf '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n' \
+        > "$T/build/nix-app/share/icons/hicolor/scalable/apps/demo.svg" || return 1
+    mkdir -p "$T/adapter/bin"
+    printf '{"format":1}\n' > "$T/adapter/.belka-nix.json"
+    cp "$T/build/nix-app/bin/demo" "$T/adapter/bin/demo"
+    (cd "$T/adapter" && tar -czf "$T/nix-package.tar.gz" .) || return 1
+    tar -czf "$T/nix-assets.tar.gz" -C "$T/build/nix-app" share/applications share/icons || return 1
+    _sha=$(t_sha "$T/nix-package.tar.gz")
+    cat > "$T/fakebin/belka-nix" <<EOF
+#!/bin/sh
+case \${1:-} in
+    resolve) printf '1.0.0+nix\\tnix+json:fixture/bundle.tar.gz\\t%s\\tdemo\\n' '$_sha' ;;
+    archive) cp '$T/nix-package.tar.gz' "\$3" ;;
+    export-assets) mkdir -p "\$3"; tar -xzf '$T/nix-assets.tar.gz' -C "\$3" ;;
+    gc) exit 0 ;;
+    *) exit 91 ;;
+esac
+EOF
+    chmod +x "$T/fakebin/belka-nix"
+    {
+        printf '[external.demo]\nsource = "nix:demo"\nbin = ["demo"]\n'
+    } | t_toml || return 1
+
+    t_belka switch > "$T/out" 2> "$T/err" || return 1
+    _current=$(readlink "$T/prefix/current") || return 1
+    _desktop=$T/prefix/$_current/applications/belka-demo.desktop
+    [ -f "$_desktop" ] || return 1
+    t_line "$_desktop" "Name=Demo Window" || return 1
+    t_line "$_desktop" "Exec=$T/prefix/bin/demo" || return 1
+    t_line "$_desktop" "TryExec=$T/prefix/bin/demo" || return 1
+    t_line "$_desktop" "Terminal=true" || return 1
+    t_line "$_desktop" "Icon=$T/prefix/current/applications/icons/demo.svg" || return 1
+    [ -f "$T/prefix/$_current/applications/icons/demo.svg" ] || return 1
+    [ "$("$T/prefix/bin/demo")" = launched ] || return 1
+    [ -L "$T/xdgdata/applications/belka-demo.desktop" ] || return 1
+
+    rm -rf "$T/prefix/store/demo/1.0.0+nix/tree/share"
+    t_belka switch > "$T/out" 2> "$T/err" || return 1
+    [ -f "$T/prefix/store/demo/1.0.0+nix/tree/share/applications/demo.desktop" ] || return 1
+    [ -f "$T/prefix/store/demo/1.0.0+nix/tree/share/icons/hicolor/scalable/apps/demo.svg" ] || return 1
 }
 
 test_switch_keeps_previous_desktop() {
@@ -1790,7 +2041,7 @@ test_switch_dry_run() {
     } | t_toml || return 1
 
     t_belka switch --dry-run > "$T/out" 2> /dev/null || return 1
-    grep -qx 'nuevo foo 1.0' "$T/out" || return 1
+    grep -q '\[N\].*foo.*1.0' "$T/out" || return 1
     if [ -e "$T/xdg/belka/belka.lock" ]; then
         printf 'switch --dry-run no deberia escribir el lock\n' >&2
         return 1
@@ -1802,7 +2053,11 @@ test_switch_dry_run() {
     fi
 
     t_belka -n switch > "$T/out" 2> /dev/null || return 1
-    grep -qx 'nuevo foo 1.0' "$T/out" || return 1
+    grep -q '\[N\].*foo.*1.0' "$T/out" || {
+        printf 'switch --dry-run no mostró el paquete nuevo:\n' >&2
+        cat "$T/out" >&2
+        return 1
+    }
     [ ! -e "$T/xdg/belka/belka.lock" ] || return 1
 }
 
@@ -2031,7 +2286,14 @@ test_update_declarative() {
 
     t_belka switch > /dev/null 2>&1 || return 1
     [ -x "$T/prefix/current/bin/foo" ] || return 1
-    [ -x "$T/prefix/current/bin/bar" ]
+    [ -x "$T/prefix/current/bin/bar" ] || return 1
+
+    printf 'repos = [\n  "file://%s/repo/packages.tsv",\n]\npackages = [\n  "missing",\n]\n' \
+        "$T" | t_toml || return 1
+    if t_belka update > /dev/null 2>&1; then
+        printf 'update debe propagar errores al resolver\n' >&2
+        return 1
+    fi
 }
 
 test_import_external_ordering() {
@@ -2123,8 +2385,14 @@ test_local_missing_uses_store() {
     rm -f "$T/tool-1.0.tar.gz"
 
     t_belka diff > "$T/out" 2> "$T/err" || return 1
-    t_line "$T/out" 'sin cambios' || return 1
-    grep -q 'se usa la copia guardada' "$T/err" || return 1
+    grep -q 'Total: \[K\] 1' "$T/out" || {
+        cat "$T/out" >&2
+        return 1
+    }
+    grep -q 'se usa la copia guardada' "$T/err" || {
+        cat "$T/err" >&2
+        return 1
+    }
     t_belka switch > /dev/null 2>&1 || return 1
     [ -x "$T/prefix/current/bin/tool" ] || return 1
 }
@@ -2364,9 +2632,14 @@ t_run test_gen_origin
 t_run test_rebuild_tar
 t_run test_rebuild_appimage_local
 t_run test_rebuild_dry_run
+t_run test_rebuild_public_cli
 t_run test_rebuild_update
 t_run test_rebuild_prune_undeclared
 t_run test_rebuild_hash_mismatch
+t_run test_rebuild_prepare_failure_no_partial_gen
+t_run test_store_gc_preserves_referenced_stores
+t_run test_store_gc_skips_missing_metadata
+t_run test_store_gc_skips_invalid_metadata
 t_run test_rebuild_external
 t_run test_rebuild_external_at_version
 t_run test_blob_reuses_legacy_cache
@@ -2381,6 +2654,7 @@ t_run test_diff_no_changes
 t_run test_diff_changes
 t_run test_diff_prune
 t_run test_switch_desktop
+t_run test_switch_nix_desktop
 t_run test_switch_keeps_previous_desktop
 t_run test_switch_migration
 t_run test_switch_foreign_conflict

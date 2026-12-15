@@ -2,11 +2,20 @@
 
 belka_nix_call() {
     belka_state_init || return "$BELKA_EX_DEP"
+    _belka_helper=${BELKA_NIX_BIN:-$BELKA_NIX_MODULE_DIR/belka-nix}
+    if [ ! -x "$_belka_helper" ] && [ -f "$BELKA_NIX_MODULE_DIR/../nix/Cargo.toml" ]; then
+        _belka_helper=$BELKA_NIX_MODULE_DIR/../nix/target/release/belka-nix
+    fi
+    if [ ! -x "$_belka_helper" ]; then
+        [ "$1" != gc ] || return 0
+        belka_log ERROR "Falta belka-nix. Ejecutá sh install-local.sh"
+        return 1
+    fi
     env BELKA_PREFIX="$BELKA_PREFIX" BELKA_STATE_DIR="$BELKA_STATE_DIR" \
         BELKA_CACHE_DIR="$BELKA_CACHE_DIR" BELKA_TMPDIR="$BELKA_TMPDIR" \
         BELKA_OFFLINE="${BELKA_DC_OFFLINE:-$BELKA_OFFLINE}" \
         BELKA_NIX_REFRESH="${BELKA_NIX_REFRESH:-0}" \
-        python3 "$BELKA_NIX_MODULE_DIR/belka_nix.py" "$@"
+        "$_belka_helper" "$@"
 }
 
 belka_nix_is_source() {
@@ -36,7 +45,7 @@ $_belka_nxi_row
 EOF
     BELKA_R_SIG=''
     BELKA_R_CAT=Utility
-    BELKA_R_TERM=Y
+    BELKA_R_TERM=N
     BELKA_R_TYPE=tar
     BELKA_R_LOCAL=''
 }
@@ -60,7 +69,7 @@ EOF
     _belka_nxu_force=$BELKA_FORCE
     BELKA_FORCE=1
     if belka_perform_install "$_belka_nxu_name" "$_belka_nxu_ver" "$_belka_nxu_url" \
-        "$_belka_nxu_sha" '' '' "$_belka_nxu_exec" Utility Y tar ''; then
+        "$_belka_nxu_sha" '' '' "$_belka_nxu_exec" Utility N tar ''; then
         BELKA_U_RESULT=updated
         _belka_nxu_rc=0
     else

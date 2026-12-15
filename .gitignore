@@ -1,5 +1,8 @@
 /test
-/tests
+/tests/*
+!/tests/ui.sh
 scripts/reindex.py
 libexec/__pycache__/
 tests_nix/__pycache__/
+
+/nix/target/

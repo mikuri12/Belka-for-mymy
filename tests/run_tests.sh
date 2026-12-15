@@ -290,9 +290,11 @@ test_update_all_summary() {
     t_index_add "$T/i2.tsv" a 2.0.0 "$T/pkgs/a-2.0.0.tar.gz" 'A'
     t_index_add "$T/i2.tsv" b 1.0.0 "$T/pkgs/b-1.0.0.tar.gz" 'B'
 
-    # el resumen va a stderr por diseño
+    # El resumen de la interfaz nueva cuenta actualizaciones y paquetes al día.
     _t_out=$(t_tm --index "$T/i2.tsv" upgrade -y 2>&1) || return 1
-    printf '%s\n' "$_t_out" | grep -q 'Actualizacion de 1 paquetes' || return 1
+    printf '%s\n' "$_t_out" | grep -q 'Total:' || return 1
+    printf '%s\n' "$_t_out" | grep -q '\[U\].*1' || return 1
+    printf '%s\n' "$_t_out" | grep -q 'a.*1.0.0 -> 2.0.0' || return 1
     t_eq "$(cat "$T/home/.local/belka/bin/a")" 'a-2' || return 1
     t_eq "$(cat "$T/home/.local/belka/bin/b")" 'b-1' || return 1
 }
@@ -369,10 +371,16 @@ test_cli_errors() {
     T=$(t_sandbox)
     t_tm badcmd && return 1
     t_eq "$?" 1 || return 1
-    t_tm --help >/dev/null 2>&1 || return 1
+    _t_help=$(t_tm --help 2>"$T/help.err") || return 1
+    [ ! -s "$T/help.err" ] || {
+        cat "$T/help.err" >&2
+        return 1
+    }
+    printf '%s\n' "$_t_help" | grep -q '^USO$' || return 1
+    printf '%s\n' "$_t_help" | grep -q '^ESTADOS$' || return 1
     t_tm --version >/dev/null 2>&1 || return 1
-    # install sin indice configurado -> rc 1 (el URL default contiene <user>)
-    t_tm install algo && return 1
+    t_new_index > "$T/packages.tsv"
+    T_ENV="BELKA_INDEX_URL=$T/packages.tsv" t_tm install algo && return 1
     t_eq "$?" 1 || return 1
 }
 
@@ -456,11 +464,10 @@ test_list_available_marker() {
     t_index_add "$T/index.tsv" other 9.9.9 "$T/pkgs/demo-2.0.0.tar.gz" 'Otra'
     t_tm --index "$T/index.tsv" install demo || return 1
 
-    # columna "disponible": demo esta en el indice, other no esta instalado
+    # La lista usa columnas comunes; el JSON conserva available_version.
     _t_out=$(t_tm --index "$T/index.tsv" list) || return 1
-    _t_line=$(printf '%s\n' "$_t_out" | grep '^demo')
-    
-    t_eq "$(printf '%s\n' "$_t_line" | awk '{print $3}')" 1.0.0 || return 1
+    _t_line=$(printf '%s\n' "$_t_out" | grep '^    demo') || return 1
+    t_eq "$(printf '%s\n' "$_t_line" | awk '{print $2}')" 1.0.0 || return 1
 
     # en JSON aparece available_version
     _t_out=$(t_tm --index "$T/index.tsv" list --json) || return 1
@@ -483,6 +490,79 @@ test_install_single_gz() {
     t_eq "$("$T/home/.local/belka/bin/hello")" "hello-gz" || return 1
     t_eq "$("$T/home/.local/belka/bin/hello-tui")" "hello-gz" || return 1
     t_eq "$(awk -F= '/^version=/ {print $2}' "$T/home/.local/share/belka/hello-tui/manifest")" 1.0.0 || return 1
+}
+
+test_nix_desktop_is_registered() {
+    T=$(t_sandbox)
+    mkdir -p "$T/fakebin" "$T/src/bin" \
+        "$T/src/share/applications" "$T/src/share/icons/hicolor/scalable/apps"
+    printf '#!/bin/sh\nprintf "launched\\n"\n' > "$T/src/bin/demo"
+    chmod +x "$T/src/bin/demo"
+    printf '[Desktop Entry]\nType=Application\nName=Demo Window\nExec=demo %%U\nTryExec=demo\nTerminal=true\nIcon=demo\n' \
+        > "$T/src/share/applications/demo.desktop"
+    printf '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n' \
+        > "$T/src/share/icons/hicolor/scalable/apps/demo.svg"
+    mkdir -p "$T/adapter/bin"
+    printf '{"format":1}\n' > "$T/adapter/.belka-nix.json"
+    cp "$T/src/bin/demo" "$T/adapter/bin/demo"
+    (cd "$T/adapter" && tar -czf "$T/nix-package.tar.gz" .) || return 1
+    tar -czf "$T/nix-assets.tar.gz" -C "$T/src" share/applications share/icons || return 1
+    _nix_sha=$(t_sha "$T/nix-package.tar.gz")
+    cat > "$T/fakebin/belka-nix" <<'EOF'
+#!/bin/sh
+case ${1:-} in
+    name) printf 'demo\n' ;;
+    resolve) printf '1.0.0+abcdef\tnix+json:fixture/bundle.tar.gz\t%s\tdemo\n' "$FAKE_NIX_SHA" ;;
+    archive) cp "$FAKE_NIX_ARCHIVE" "$3" ;;
+    export-assets) mkdir -p "$3"; tar -xzf "$FAKE_NIX_ASSETS" -C "$3" ;;
+    gc) exit 0 ;;
+    *) exit 91 ;;
+esac
+EOF
+    chmod +x "$T/fakebin/belka-nix"
+    T_ENV="BELKA_NIX_BIN=$T/fakebin/belka-nix FAKE_NIX_ARCHIVE=$T/nix-package.tar.gz FAKE_NIX_ASSETS=$T/nix-assets.tar.gz FAKE_NIX_SHA=$_nix_sha PATH=$T/fakebin:$PATH"
+    _nix_cache=$T/xcache/belka/$_nix_sha-bundle.tar.gz
+    mkdir -p "$(dirname "$_nix_cache")"
+    printf 'obsolete archive with bad checksum\n' > "$_nix_cache"
+    t_tm install nix:demo > "$T/install.log" 2>&1 || {
+        cat "$T/install.log" >&2
+        return 1
+    }
+    grep -q '^>>> Extrayendo archivos temporales' "$T/install.log" || return 1
+    grep -q 'Instalando paquete: demo' "$T/install.log" || return 1
+    [ "$(t_sha "$_nix_cache")" = "$_nix_sha" ] || return 1
+
+    _desktop=$T/home/.local/share/applications/belka-demo.desktop
+    [ -f "$_desktop" ] || return 1
+    grep -qx 'Name=Demo Window' "$_desktop" || return 1
+    grep -qx "Exec=$T/home/.local/belka/bin/demo" "$_desktop" || return 1
+    grep -qx "TryExec=$T/home/.local/belka/bin/demo" "$_desktop" || return 1
+    grep -qx 'Terminal=true' "$_desktop" || return 1
+    [ -f "$T/home/.local/share/icons/hicolor/scalable/apps/demo.svg" ] || return 1
+    t_eq "$("$T/home/.local/belka/bin/demo")" launched || return 1
+
+    t_tm remove demo > /dev/null 2>&1 || return 1
+    [ ! -e "$_desktop" ] || return 1
+    [ ! -e "$T/home/.local/share/icons/hicolor/scalable/apps/demo.svg" ] || return 1
+
+    rm -rf "$T/src"
+    mkdir -p "$T/src/bin"
+    printf '#!/bin/sh\nprintf "console command\\n"\n' > "$T/src/bin/demo"
+    chmod +x "$T/src/bin/demo"
+    rm -rf "$T/adapter"
+    mkdir -p "$T/adapter/bin"
+    printf '{"format":1}\n' > "$T/adapter/.belka-nix.json"
+    cp "$T/src/bin/demo" "$T/adapter/bin/demo"
+    (cd "$T/adapter" && tar -czf "$T/nix-package.tar.gz" .) || return 1
+    tar -czf "$T/nix-empty-assets.tar.gz" -T /dev/null || return 1
+    _nix_sha=$(t_sha "$T/nix-package.tar.gz")
+    T_ENV="BELKA_NIX_BIN=$T/fakebin/belka-nix FAKE_NIX_ARCHIVE=$T/nix-package.tar.gz FAKE_NIX_ASSETS=$T/nix-empty-assets.tar.gz FAKE_NIX_SHA=$_nix_sha PATH=$T/fakebin:$PATH"
+    t_tm install nix:demo > "$T/install-cli.log" 2>&1 || {
+        cat "$T/install-cli.log" >&2
+        return 1
+    }
+    [ ! -e "$_desktop" ] || return 1
+    t_eq "$("$T/home/.local/belka/bin/demo")" 'console command' || return 1
 }
 
 # --------------------------------------------------------------------------
@@ -509,7 +589,8 @@ for _t in \
     test_sync \
     test_ttl_and_offline \
     test_list_available_marker \
-    test_install_single_gz
+    test_install_single_gz \
+    test_nix_desktop_is_registered
 do
     t_run "$_t"
 done
